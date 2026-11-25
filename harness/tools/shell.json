@@ -1,6 +1,6 @@
 {
   "name": "shell",
-  "description": "Run a shell command and return its output. The raw output is the full stdout+stderr; the summary shows the first 5 lines plus a '(N more lines)' marker when the output is longer. Prefer read_file for reading files. The summary line count is fixed at 5.",
+  "description": "Run a POSIX sh command and return its output. The raw output is the full combined stdout+stderr, untouched; the summary is the command's exit code (0 means success). If the command exceeds the tool timeout, raw contains the output produced before termination and the summary is 'terminated'. Prefer read_file for reading files.",
   "timeout_seconds": 20,
   "parameters": {
     "type": "object",

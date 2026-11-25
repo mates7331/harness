@@ -19,7 +19,8 @@ type Config struct {
 	// into the context of subsequent turns.
 	AppendThinkingToContext bool
 	// AppendRawToolOutput controls whether raw tool output (vs. the summary) is
-	// fed back into the context.
+	// fed back into the context. The bundled tools keep the payload in raw and
+	// only metadata in the summary, so this defaults to true.
 	AppendRawToolOutput bool
 	// DefaultModel and DefaultThinking are used when the harness starts.
 	DefaultModel    string
@@ -44,7 +45,7 @@ func DefaultConfig() *Config {
 	return &Config{
 		LlamaServerURL:          "http://host.docker.internal:9000",
 		AppendThinkingToContext: false,
-		AppendRawToolOutput:     false,
+		AppendRawToolOutput:     true,
 		DefaultModel:            "small-qwen",
 		DefaultThinking:         ThinkingMedium,
 		ToolTimeoutSeconds:      10,

@@ -21,9 +21,10 @@ type ToolCall struct {
 	Arguments map[string]any `json:"arguments"`
 }
 
-// ToolResult is the outcome of executing a tool. Raw is the full stdout (or the
-// tool's explicit raw payload); Summary is the short version meant for display
-// and, by default, for context.
+// ToolResult is the outcome of executing a tool. Raw is the full payload (for
+// the bundled tools: file lines or shell output); Summary is the short metadata
+// version (file size or exit code) meant for display, and for context when
+// append_raw_tool_output is disabled.
 type ToolResult struct {
 	ToolCallID string        `json:"tool_call_id"`
 	Name       string        `json:"name"`

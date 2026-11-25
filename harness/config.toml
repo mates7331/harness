@@ -7,8 +7,10 @@ llama_server_url = "host.docker.internal:9000"
 # Feed the model's reasoning back into context on subsequent turns (default false).
 append_thinking_to_context = false
 
-# Feed raw tool output into context instead of just the summary (default false).
-append_raw_tool_output = false
+# Feed raw tool output into context instead of just the summary (default true).
+# The bundled tools keep the payload in raw (file lines, shell output) and only
+# metadata in the summary (file size, exit code), so raw is what the model needs.
+append_raw_tool_output = true
 
 # Default model and thinking level on startup.
 default_model = "small-qwen"

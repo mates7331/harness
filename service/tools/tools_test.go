@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,5 +84,41 @@ func TestTimeout(t *testing.T) {
 	}
 	if res.Error == "" {
 		t.Errorf("expected timeout error, got %+v", res)
+	}
+}
+
+// A tool that handles SIGTERM must be able to flush a final result before the
+// harness force-kills it. This is what lets the shell tool return partial
+// output instead of an empty result on timeout.
+func TestTimeoutLetsToolFlushResult(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "graceful")
+	script := `#!/bin/sh
+trap 'printf "%s\n" "{\"raw\":\"partial\",\"summary\":\"terminated\"}"; exit 0' TERM
+sleep 5
+`
+	if err := os.WriteFile(exe, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "graceful.json"), []byte(`{"name":"graceful","description":"d","parameters":{"type":"object","properties":{}}}`), 0o644)
+	tools := NewTools(dir, 5*time.Second)
+
+	start := time.Now()
+	res, err := tools.Execute(context.Background(), types.ToolCall{
+		ID:        "c4",
+		Name:      "graceful",
+		Arguments: map[string]any{"timeout": 0.5},
+	}, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Raw != "partial" || res.Summary != "terminated" {
+		t.Errorf("tool result not preserved: raw=%q summary=%q", res.Raw, res.Summary)
+	}
+	if !strings.Contains(res.Error, "timeout after") {
+		t.Errorf("error = %q, want a timeout message", res.Error)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("timeout handling took %s, want under 2s", elapsed)
 	}
 }

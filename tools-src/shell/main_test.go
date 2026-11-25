@@ -1,35 +1,88 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
 
-func TestSummarizeOutputNoTruncation(t *testing.T) {
-	got := summarizeOutput("a\nb\nc\n", 5)
-	if got != "a\nb\nc" {
-		t.Errorf("got %q, want %q", got, "a\nb\nc")
+func TestRunCommandSuccess(t *testing.T) {
+	res := runCommand(context.Background(), "printf hello")
+	if res.Raw != "hello" {
+		t.Errorf("raw = %q, want %q", res.Raw, "hello")
+	}
+	if res.Summary != "exit code 0" {
+		t.Errorf("summary = %q, want %q", res.Summary, "exit code 0")
+	}
+	if res.Error != "" {
+		t.Errorf("error = %q, want empty", res.Error)
 	}
 }
 
-func TestSummarizeOutputTruncated(t *testing.T) {
-	// 17 files, exactly like `find . -name "*.go"`.
-	s := "f1\nf2\nf3\nf4\nf5\nf6\nf7\nf8\nf9\nf10\nf11\nf12\nf13\nf14\nf15\nf16\nf17\n"
-	got := summarizeOutput(s, 5)
-	want := "f1\nf2\nf3\nf4\nf5\n… (12 more lines, 17 total)"
-	if got != want {
-		t.Errorf("got %q, want %q", got, want)
+func TestRunCommandNonZero(t *testing.T) {
+	res := runCommand(context.Background(), "echo oops; exit 4")
+	if res.Raw != "oops\n" {
+		t.Errorf("raw = %q, want %q", res.Raw, "oops\n")
+	}
+	if res.Summary != "exit code 4" {
+		t.Errorf("summary = %q, want %q", res.Summary, "exit code 4")
+	}
+	if res.Error != "" {
+		t.Errorf("error = %q, want empty (exit code carries the failure)", res.Error)
 	}
 }
 
-func TestSplitLines(t *testing.T) {
-	got := splitLines("a\nb\n")
-	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
-		t.Errorf("trailing newline: got %q", got)
+func TestRunCommandCancellationPreservesPartialOutput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	res := runCommand(ctx, "echo partial; sleep 5; echo never")
+
+	if !strings.Contains(res.Raw, "partial") {
+		t.Errorf("raw = %q, want the output produced before cancellation", res.Raw)
 	}
-	got = splitLines("a\nb")
-	if len(got) != 2 || got[0] != "a" || got[1] != "b" {
-		t.Errorf("no trailing newline: got %q", got)
+	if strings.Contains(res.Raw, "never") {
+		t.Errorf("raw = %q, command should not have run to completion", res.Raw)
 	}
-	got = splitLines("")
-	if len(got) != 0 {
-		t.Errorf("empty string: got %q", got)
+	if res.Summary != "terminated" {
+		t.Errorf("summary = %q, want %q", res.Summary, "terminated")
+	}
+	if res.Error == "" {
+		t.Error("expected an error explaining the termination")
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("cancellation took %s, want well under 3s", elapsed)
+	}
+}
+
+func TestExitCodeSuccess(t *testing.T) {
+	if got := exitCode(nil); got != 0 {
+		t.Errorf("exitCode(nil) = %d, want 0", got)
+	}
+}
+
+func TestExitCodeFromShell(t *testing.T) {
+	err := exec.Command("/bin/sh", "-c", "exit 7").Run()
+	if got := exitCode(err); got != 7 {
+		t.Errorf("exitCode(exit 7) = %d, want 7", got)
+	}
+}
+
+func TestExitCodeNonExitError(t *testing.T) {
+	if got := exitCode(exec.ErrNotFound); got != -1 {
+		t.Errorf("exitCode(ErrNotFound) = %d, want -1", got)
+	}
+}
+
+func TestIsExitError(t *testing.T) {
+	if isExitError(nil) {
+		t.Error("isExitError(nil) = true")
+	}
+	err := exec.Command("/bin/sh", "-c", "exit 1").Run()
+	if !isExitError(err) {
+		t.Errorf("isExitError(%v) = false, want true", err)
 	}
 }

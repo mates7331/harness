@@ -25,6 +25,10 @@ import (
 	"harness/types"
 )
 
+// toolTermGrace is how long a tool gets to handle SIGTERM and flush a final
+// result before its process group is force-killed.
+const toolTermGrace = 500 * time.Millisecond
+
 // Tools is the concrete implementation of types.ToolsInterface.
 type Tools struct {
 	dir            string
@@ -144,11 +148,21 @@ func (t *Tools) Execute(ctx context.Context, call types.ToolCall, timeout time.D
 	go func() { done <- cmd.Wait() }()
 
 	var runErr error
+	timedOut := false
 	select {
 	case runErr = <-done:
 	case <-cctx.Done():
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		runErr = <-done
+		timedOut = true
+		// Ask the tool to stop gracefully so it can flush a final result (the
+		// shell tool reports partial output this way), then force-kill the
+		// whole group if it does not comply in time.
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		select {
+		case runErr = <-done:
+		case <-time.After(toolTermGrace):
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			runErr = <-done
+		}
 	}
 	res.Duration = time.Since(start)
 
@@ -157,10 +171,14 @@ func (t *Tools) Execute(ctx context.Context, call types.ToolCall, timeout time.D
 	if res.Error == "" && stderr.Len() > 0 {
 		res.Error = strings.TrimSpace(stderr.String())
 	}
-	if runErr != nil {
+	if timedOut {
 		if errors.Is(cctx.Err(), context.DeadlineExceeded) {
 			res.Error = fmt.Sprintf("timeout after %s", timeout)
 		} else if res.Error == "" {
+			res.Error = "interrupted"
+		}
+	} else if runErr != nil {
+		if res.Error == "" {
 			res.Error = runErr.Error()
 		}
 	}

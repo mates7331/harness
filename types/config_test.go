@@ -20,6 +20,9 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.ToolTimeoutSeconds != 10 {
 		t.Errorf("default timeout = %d", cfg.ToolTimeoutSeconds)
 	}
+	if !cfg.AppendRawToolOutput {
+		t.Error("AppendRawToolOutput should default to true (bundled tools put the payload in raw)")
+	}
 }
 
 func TestLoadConfigParses(t *testing.T) {

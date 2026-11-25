@@ -60,7 +60,7 @@ HARNESS_HOME=./harness go run .     # or: ./bin/harness
 |-----|---------|---------|
 | `llama_server_url` | `host.docker.internal:9000` | base URL (http:// prepended if absent) |
 | `append_thinking_to_context` | `false` | feed reasoning back into context |
-| `append_raw_tool_output` | `false` | feed raw tool output (vs summary) into context |
+| `append_raw_tool_output` | `true` | feed raw tool output (vs summary) into context |
 | `default_model` | `small-qwen` | startup model |
 | `default_thinking` | `medium` | `off\|low\|medium\|high` |
 | `tool_timeout_seconds` | `10` | default per-tool timeout |
@@ -102,8 +102,11 @@ A tool is two files in `tools/`:
   ```
 
 Timeout precedence: per-call `"timeout"` argument (seconds, the model can set
-it) > `<name>.json` `timeout_seconds` > `tool_timeout_seconds` > 10s. Timeouts
-kill the tool's whole process group.
+it) > `<name>.json` `timeout_seconds` > `tool_timeout_seconds` > 10s. On
+timeout the harness sends `SIGTERM` to the tool's whole process group, gives it
+500ms to flush a final result, then sends `SIGKILL`. The bundled `shell` tool
+uses that grace period to return the output produced so far (summary
+`terminated`) while the result error reports `timeout after Ns`.
 
 ### Writing tools
 
@@ -126,6 +129,16 @@ Rebuild them after editing with:
 go build -o harness/tools/read_file ./tools-src/read_file
 go build -o harness/tools/shell    ./tools-src/shell
 ```
+
+The bundled tools put the payload in `raw` and only metadata in `summary`:
+
+- `read_file` — raw is the requested line range (`offset` is zero-based,
+  `lines` defaults to 20, no truncation markers); summary is the file size in
+  KB, rounded to the nearest kilobyte.
+- `shell` — raw is the full combined stdout+stderr; summary is the exit code.
+
+Because the useful output is in `raw`, the sample config sets
+`append_raw_tool_output = true` so the model receives it.
 
 (Their earlier shell-script versions are what caused the `2>&1` →
 `2u003eu00261` mangling: they extracted arguments with `sed` instead of
