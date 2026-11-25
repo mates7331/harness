@@ -1,0 +1,26 @@
+# AI Harness configuration
+# Default location: ~/harness/config.toml (override with $HARNESS_HOME).
+
+# Llama server base URL (OpenAI-compatible endpoint).
+llama_server_url = "host.docker.internal:9000"
+
+# Feed the model's reasoning back into context on subsequent turns (default false).
+append_thinking_to_context = false
+
+# Feed raw tool output into context instead of just the summary (default false).
+append_raw_tool_output = false
+
+# Default model and thinking level on startup.
+default_model = "small-qwen"
+default_thinking = "medium"
+
+# Default per-tool timeout in seconds. A tool's <name>.json may override with a
+# top-level "timeout_seconds", and the model may override per call by passing a
+# "timeout" argument (seconds).
+tool_timeout_seconds = 10
+
+# Cap on tool-call round trips per prompt.
+max_tool_iterations = 8
+
+# Cap on tokens per model response.
+max_tokens = 4096

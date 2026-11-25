@@ -1,0 +1,45 @@
+# Harness — terminal AI harness for llama.cpp (podman compose).
+#
+#   podman compose build
+#   podman compose run --rm harness
+#   # docker: docker compose build && docker compose run --rm harness
+#
+# Do NOT use `compose up` for this service. `up` does not hand the container a
+# terminal: it attaches through the log collector, which prefixes every line
+# with "[harness] |" and never forwards your keystrokes. A full-screen raw-mode
+# TUI cannot work through that, so it degenerates into an endless stream of
+# prefixed escape sequences. Only `run` (or `exec -it` in a running container)
+# builds a direct TTY.
+#
+# Defaults live in the image: the repo's harness/ dir (config, system-context,
+# tools) is baked in, and the tools see ${HARNESS_WORKSPACE} at /work. Only the
+# llama.cpp server lives outside the container.
+services:
+  harness:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # Fully qualified so podman never asks which registry to pull from.
+    image: localhost/harness:latest
+    # `compose run` allocates the container TTY itself, so this is not needed
+    # here — and on purpose: with `tty: true`, `compose up` would hand the TUI a
+    # detached pty that nobody can type into or see properly (see above).
+    stdin_open: true
+    working_dir: /work
+    environment:
+      HARNESS_HOME: /harness
+      TERM: ${TERM:-xterm-256color}
+    extra_hosts:
+      # Makes config.toml's host.docker.internal work under podman. The llama
+      # server must listen on 0.0.0.0:9000, not just 127.0.0.1.
+      - "host.docker.internal:host-gateway"
+    volumes:
+      # The tree read_file/shell operate on: ./ by default, override with
+      # HARNESS_WORKSPACE=/path/to/project. `z` relabels for SELinux hosts and
+      # is ignored elsewhere.
+      - ${HARNESS_WORKSPACE:-.}:/work:z
+      # Edit config/tools without rebuilding: uncomment and make sure
+      # ./harness exists first (podman would otherwise create it empty).
+      # - ./harness:/harness:ro,z
+    security_opt:
+      - no-new-privileges:true

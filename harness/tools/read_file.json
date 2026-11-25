@@ -1,0 +1,18 @@
+{
+  "name": "read_file",
+  "description": "Read a file from disk. The raw output is the full file contents; the summary shows only the first max_lines lines plus a '(N more lines)' marker when the file is longer. Use for inspecting text files. max_lines defaults to 20.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Absolute path to the file to read."
+      },
+      "max_lines": {
+        "type": "integer",
+        "description": "Maximum number of lines to include in the summary (default 20)."
+      }
+    },
+    "required": ["path"]
+  }
+}

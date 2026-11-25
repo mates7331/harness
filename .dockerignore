@@ -1,0 +1,13 @@
+# Host build artefacts and state.
+bin/
+.gocache/
+.git/
+
+# Not needed inside the image.
+run.sh
+typescript
+*.md
+
+# Tools are rebuilt from tools-src/ during the image build.
+harness/tools/read_file
+harness/tools/shell
