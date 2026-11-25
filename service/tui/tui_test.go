@@ -192,3 +192,141 @@ func TestDoEditorKeepsBufferWhenEditorFails(t *testing.T) {
 		t.Errorf("notice = %q, want an editor error", tr.notice)
 	}
 }
+
+// fakeLoop is a types.LoopForTui with canned state, for rendering tests.
+type fakeLoop struct {
+	snap types.Snapshot
+	cmd  string
+	err  error
+}
+
+func (f *fakeLoop) Snapshot() types.Snapshot             { return f.snap }
+func (f *fakeLoop) Models() []types.ModelInfo            { return nil }
+func (f *fakeLoop) SubmitPrompt(string) error            { return nil }
+func (f *fakeLoop) SubmitCommand(string) (string, error) { return f.cmd, f.err }
+func (f *fakeLoop) Interrupt()                           {}
+
+func TestSanitizeLine(t *testing.T) {
+	got := sanitizeLine("a\nb\r\tc\x1b[31mred\x1b[0m\x07")
+	if strings.ContainsAny(got, "\n\r\x07") {
+		t.Fatalf("control characters survived: %q", got)
+	}
+	if strings.Contains(got, "\x1b") || strings.Contains(got, "[31m") {
+		t.Fatalf("escape sequence survived: %q", got)
+	}
+	if !strings.Contains(got, "a b") {
+		t.Errorf("newline/CR not flattened: %q", got)
+	}
+	if !strings.Contains(got, "    c") {
+		t.Errorf("tab not expanded: %q", got)
+	}
+	if !strings.Contains(got, "red") {
+		t.Errorf("text after escape lost: %q", got)
+	}
+}
+
+func TestNormalizePrompt(t *testing.T) {
+	got := normalizePrompt("a\r\nb\rc\x00d\n\n")
+	if got != "a\nb\ncd" {
+		t.Fatalf("normalizePrompt = %q", got)
+	}
+}
+
+func TestPromptLineMultilineStaysOneRow(t *testing.T) {
+	tr := &Tui{width: 40, buf: []rune("a\nbb\nccc"), cursor: 8}
+	line := tr.promptLine()
+	if strings.ContainsAny(line, "\n\r") {
+		t.Fatalf("prompt line contains a newline: %q", line)
+	}
+	if got, want := line, "> a⏎bb⏎ccc"; got != want {
+		t.Fatalf("prompt line = %q, want %q", got, want)
+	}
+	// The display must keep a 1:1 rune mapping so the cursor column is right.
+	if len([]rune(line))-len(prefix) != len(tr.buf) {
+		t.Errorf("prompt runes = %d, buffer runes = %d", len([]rune(line))-len(prefix), len(tr.buf))
+	}
+}
+
+func TestRenderFrameHasNoRawNewlines(t *testing.T) {
+	loop := &fakeLoop{snap: types.Snapshot{
+		Model:         "m",
+		ThinkingLevel: "medium",
+		Transcript: []types.Entry{
+			{Role: "user", Content: "line1\nline2\r\twith\ttabs"},
+			{Role: "assistant", Content: "ansi \x1b[31mred\x1b[0m done"},
+		},
+	}}
+	var buf strings.Builder
+	tr := &Tui{loop: loop, out: &buf, width: 60, height: 10, buf: []rune("a\nb"), cursor: 3}
+	tr.render()
+
+	frame := buf.String()
+	if n := bareNewlines(frame); n != 0 {
+		t.Fatalf("frame has %d raw newlines", n)
+	}
+	if !strings.HasPrefix(frame, "\x1b[H") {
+		t.Fatalf("frame does not start at home: %q", frame[:20])
+	}
+	// One "\r\n" per row break, and no more.
+	if n := strings.Count(frame, "\r\n"); n != tr.height-1 {
+		t.Errorf("row breaks = %d, want %d", n, tr.height-1)
+	}
+}
+
+func bareNewlines(s string) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\n' && (i == 0 || s[i-1] != '\r') {
+			n++
+		}
+	}
+	return n
+}
+
+func TestCommandOutputGoesToChatLog(t *testing.T) {
+	loop := &fakeLoop{cmd: "alpha (loaded)\nbeta (unloaded)"}
+	tr := &Tui{loop: loop, width: 40, height: 10, buf: []rune(":models"), cursor: 7}
+	tr.submit()
+
+	if tr.notice != "" {
+		t.Errorf("multi-line command output leaked into the status notice: %q", tr.notice)
+	}
+	lines := tr.chatLines(loop.snap)
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "alpha (loaded)") || !strings.Contains(joined, "beta (unloaded)") {
+		t.Fatalf("command output missing from chat lines: %q", joined)
+	}
+	for _, l := range lines {
+		if strings.ContainsAny(l, "\r\n") {
+			t.Fatalf("chat line contains a newline: %q", l)
+		}
+	}
+}
+
+func TestChatLogStaysInChronologicalOrder(t *testing.T) {
+	loop := &fakeLoop{snap: types.Snapshot{Transcript: []types.Entry{
+		{Role: "user", Content: "one"},
+		{Role: "assistant", Content: "two"},
+	}}}
+	tr := &Tui{loop: loop, width: 40}
+	tr.appendLog(nil, "before-reply") // lands before entry 0
+	tr.log[0].after = 0
+	tr.appendLog(nil, "after-reply") // lands before entry 2 (i.e. at the end)
+
+	lines := tr.chatLines(loop.snap)
+	order := []string{}
+	for _, l := range lines {
+		order = append(order, l)
+	}
+	joined := strings.Join(order, "|")
+	iBefore := strings.Index(joined, "before-reply")
+	iOne := strings.Index(joined, "You> one")
+	iTwo := strings.Index(joined, "two")
+	iAfter := strings.Index(joined, "after-reply")
+	if iBefore < 0 || iOne < 0 || iTwo < 0 || iAfter < 0 {
+		t.Fatalf("missing lines: %q", joined)
+	}
+	if !(iBefore < iOne && iOne < iTwo && iTwo < iAfter) {
+		t.Fatalf("wrong order: %q", joined)
+	}
+}

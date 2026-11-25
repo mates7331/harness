@@ -4,6 +4,7 @@ package tui
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -48,13 +49,26 @@ type keyEvent struct {
 	r rune
 }
 
+// logEntry is a command result shown in the chat area. after records how many
+// transcript entries existed when it was produced, so output stays in
+// chronological order as the conversation grows.
+type logEntry struct {
+	after int
+	text  string
+	isErr bool
+}
+
+// maxLogEntries caps local command output kept for scrollback.
+const maxLogEntries = 100
+
 // Tui is the concrete implementation of types.TuiInterface.
 type Tui struct {
 	loop types.LoopForTui
 	cfg  *types.Config
 
 	term   *termState
-	in     *os.File // stdin (a field so tests can substitute a pipe)
+	in     *os.File  // stdin (a field so tests can substitute a pipe)
+	out    io.Writer // frame output (a field so tests can capture frames)
 	keys   chan keyEvent
 	resize chan os.Signal
 	editor []string // editor command + args from $EDITOR
@@ -70,6 +84,7 @@ type Tui struct {
 	history []string
 	histIdx int
 	notice  string
+	log     []logEntry // command results shown in the chat area
 	scroll  int
 	help    bool
 
@@ -82,6 +97,7 @@ func NewTui(loop types.LoopForTui, cfg *types.Config) *Tui {
 		loop:       loop,
 		cfg:        cfg,
 		in:         os.Stdin,
+		out:        os.Stdout,
 		keys:       make(chan keyEvent, 64),
 		resize:     make(chan os.Signal, 1),
 		editor:     editorArgs(),
@@ -238,7 +254,7 @@ func (t *Tui) doEditor() {
 		t.notice = "editor: " + err.Error()
 		return
 	}
-	t.buf = []rune(strings.TrimRight(string(b), "\n"))
+	t.buf = []rune(normalizePrompt(string(b)))
 	t.cursor = len(t.buf)
 }
 
@@ -379,12 +395,11 @@ func (t *Tui) submit() bool {
 		t.help = true
 	default:
 		if strings.HasPrefix(text, ":") {
-			msg, err := t.loop.SubmitCommand(text)
-			if err != nil {
-				t.notice = "error: " + err.Error()
-			} else if msg != "" {
-				t.notice = msg
+			if commandName(text) == "clear" {
+				t.log = nil
 			}
+			msg, err := t.loop.SubmitCommand(text)
+			t.appendLog(err, msg)
 		} else {
 			if err := t.loop.SubmitPrompt(text); err != nil {
 				t.notice = "error: " + err.Error()
@@ -392,6 +407,36 @@ func (t *Tui) submit() bool {
 		}
 	}
 	return false
+}
+
+// appendLog records command output for the chat area. Output can be multi-line
+// (e.g. :models), so it is wrapped there rather than forced into the one-line
+// status bar — newlines in the status bar used to corrupt the whole frame.
+func (t *Tui) appendLog(err error, msg string) {
+	if err != nil {
+		msg = "error: " + err.Error()
+	}
+	if strings.TrimSpace(msg) == "" {
+		return
+	}
+	t.log = append(t.log, logEntry{
+		after: len(t.loop.Snapshot().Transcript),
+		text:  msg,
+		isErr: err != nil,
+	})
+	if len(t.log) > maxLogEntries {
+		t.log = t.log[len(t.log)-maxLogEntries:]
+	}
+}
+
+// commandName extracts the command word from a ":" line.
+func commandName(text string) string {
+	text = strings.TrimSpace(text)
+	text = strings.TrimPrefix(text, ":")
+	if i := strings.IndexAny(text, " \t"); i >= 0 {
+		text = text[:i]
+	}
+	return strings.ToLower(text)
 }
 
 func (t *Tui) inCommand() bool {
@@ -486,7 +531,10 @@ func (t *Tui) render() {
 		if i > 0 {
 			b.WriteString("\r\n")
 		}
-		ln = truncate(ln, t.width)
+		// A line must never contain a raw newline or a terminal control
+		// sequence: one stray '\n' shifts every following row and leaves stale
+		// text behind (the "duplicate text" corruption).
+		ln = truncate(sanitizeLine(ln), t.width)
 		b.WriteString(ln)
 		b.WriteString("\x1b[K")
 		if i == promptRow-1 { // prompt line (0-based)
@@ -505,7 +553,16 @@ func (t *Tui) render() {
 	}
 	b.WriteString("\x1b[J")
 	b.WriteString(fmt.Sprintf("\x1b[%d;%dH\x1b[?25h", promptRow, cursorCol))
-	os.Stdout.WriteString(b.String())
+	fmt.Fprint(t.stdout(), b.String())
+}
+
+// stdout is where frames go. NewTui sets it; the fallback keeps a zero-value
+// Tui usable from tests.
+func (t *Tui) stdout() io.Writer {
+	if t.out != nil {
+		return t.out
+	}
+	return os.Stdout
 }
 
 // hscroll returns the horizontal offset keeping the cursor visible.
@@ -562,10 +619,27 @@ func (t *Tui) buildLines(snap types.Snapshot) []string {
 
 func (t *Tui) chatLines(snap types.Snapshot) []string {
 	var out []string
-	for _, e := range snap.Transcript {
+	li := 0
+	for i, e := range snap.Transcript {
+		// Flush command output that was produced before this entry.
+		for li < len(t.log) && t.log[li].after <= i {
+			out = append(out, t.logLines(t.log[li])...)
+			li++
+		}
 		out = append(out, t.entryLines(e, snap)...)
 	}
+	for ; li < len(t.log); li++ {
+		out = append(out, t.logLines(t.log[li])...)
+	}
 	return out
+}
+
+func (t *Tui) logLines(le logEntry) []string {
+	prefix := "· "
+	if le.isErr {
+		prefix = "! "
+	}
+	return wrapTo(prefix+le.text, t.width)
 }
 
 func (t *Tui) entryLines(e types.Entry, snap types.Snapshot) []string {
@@ -643,12 +717,30 @@ func (t *Tui) promptLine() string {
 	if end > len(rs) {
 		end = len(rs)
 	}
-	seg := rs[start:end]
+	seg := make([]rune, end-start)
+	for i, r := range rs[start:end] {
+		seg[i] = promptRune(r)
+	}
 	s := prefix + string(seg)
 	if start > 0 {
 		s = prefix + "…" + string(seg)
 	}
 	return s
+}
+
+// promptRune maps one buffer rune to exactly one printable rune, so a buffer
+// with embedded newlines/tabs (a document written via Ctrl-E) still occupies a
+// single row and the cursor column stays aligned with t.cursor.
+func promptRune(r rune) rune {
+	switch {
+	case r == '\n':
+		return '⏎'
+	case r == '\t' || r == '\r':
+		return ' '
+	case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+		return '?'
+	}
+	return r
 }
 
 func (t *Tui) metaLine(snap types.Snapshot) string {
@@ -735,9 +827,91 @@ func wrapTo(s string, width int) []string {
 	}
 	var out []string
 	for _, line := range strings.Split(s, "\n") {
-		out = append(out, wrapOne(line, width)...)
+		out = append(out, wrapOne(sanitizeLine(line), width)...)
 	}
 	return out
+}
+
+// sanitizeLine makes s safe to write as one terminal row: tabs become spaces,
+// newlines/carriage returns become spaces, other control characters and ANSI
+// escape sequences are dropped. Without this, model/tool/command output can
+// move the terminal cursor and scramble the fixed-height frame.
+func sanitizeLine(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		switch {
+		case r == 0x1b:
+			i = skipEscape(s, i)
+		case r == '\t':
+			b.WriteString("    ")
+		case r == '\n' || r == '\r':
+			b.WriteByte(' ')
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			// drop other C0/C1 control characters
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// skipEscape returns the index just past the ANSI escape sequence whose ESC
+// byte was already consumed (i points at the byte after ESC).
+func skipEscape(s string, i int) int {
+	if i >= len(s) {
+		return i
+	}
+	switch s[i] {
+	case '[': // CSI: parameter/intermediate bytes, then a final byte 0x40-0x7e
+		i++
+		for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
+			i++
+		}
+		if i < len(s) {
+			i++
+		}
+		return i
+	case ']': // OSC: terminated by BEL or ST (ESC \)
+		i++
+		for i < len(s) {
+			if s[i] == 0x07 {
+				return i + 1
+			}
+			if s[i] == 0x1b {
+				if i+1 < len(s) {
+					return i + 2
+				}
+				return len(s)
+			}
+			i++
+		}
+		return i
+	default: // two-byte escape
+		return i + 1
+	}
+}
+
+// normalizePrompt cleans text returned by $EDITOR: CRLF/CR become LF, other
+// control characters are dropped, and trailing newlines are trimmed.
+func normalizePrompt(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\t':
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			// drop other control characters
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func wrapOne(s string, width int) []string {
