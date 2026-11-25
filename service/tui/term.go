@@ -43,6 +43,9 @@ func enableRaw() (*termState, error) {
 // setRaw re-applies raw mode (used after temporarily handing the terminal to an
 // external editor).
 func (s *termState) setRaw() {
+	if s == nil {
+		return
+	}
 	_ = ioctl(s.fd, syscall.TCSETS, unsafe.Pointer(&s.raw))
 }
 

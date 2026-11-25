@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"harness/types"
 )
@@ -106,5 +107,88 @@ func TestBuildLinesLayout(t *testing.T) {
 		if len([]rune(l)) > 40 {
 			t.Errorf("line %d exceeds width: %q", i, l)
 		}
+	}
+}
+
+// The editor runs on the render goroutine (see Start), so the periodic repaint
+// cannot overwrite it. The reader goroutine must park instead of competing with
+// the editor for terminal input.
+func TestReadLoopParksDuringEditor(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	tr := NewTui(nil, nil)
+	tr.in = r
+	go tr.readLoop()
+
+	if _, err := w.Write([]byte{0x05}); err != nil { // ctrl-e
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-tr.keys:
+		if ev.k != keyCtrlE {
+			t.Fatalf("first event = %v, want keyCtrlE", ev.k)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader did not report ctrl-e")
+	}
+
+	// Input typed while the editor is up belongs to the editor and must stay
+	// in the terminal buffer.
+	if _, err := w.Write([]byte("z")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-tr.keys:
+		t.Fatalf("reader consumed %v while the editor was active", ev.k)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Once the editor returns, the reader resumes.
+	tr.editorDone <- struct{}{}
+	select {
+	case ev := <-tr.keys:
+		if ev.k != keyRune || ev.r != 'z' {
+			t.Fatalf("resumed event = %v rune %q, want 'z'", ev.k, ev.r)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("reader did not resume after the editor")
+	}
+}
+
+func TestDoEditorAppliesEditedBuffer(t *testing.T) {
+	tr := &Tui{
+		buf:    []rune("draft"),
+		cursor: 5,
+		editor: []string{"sh", "-c", `printf 'first line\nsecond line\n\n' > "$1"`, "sh"},
+	}
+	tr.doEditor()
+	if got, want := string(tr.buf), "first line\nsecond line"; got != want {
+		t.Fatalf("buf = %q, want %q", got, want)
+	}
+	if tr.cursor != len(tr.buf) {
+		t.Errorf("cursor = %d, want %d", tr.cursor, len(tr.buf))
+	}
+	if tr.notice != "" {
+		t.Errorf("unexpected notice: %q", tr.notice)
+	}
+}
+
+func TestDoEditorKeepsBufferWhenEditorFails(t *testing.T) {
+	tr := &Tui{
+		buf:    []rune("keep me"),
+		cursor: 7,
+		editor: []string{"harness-no-such-editor"},
+	}
+	tr.doEditor()
+	if got := string(tr.buf); got != "keep me" {
+		t.Errorf("buf = %q after failed editor, want original", got)
+	}
+	if !strings.Contains(tr.notice, "editor:") {
+		t.Errorf("notice = %q, want an editor error", tr.notice)
 	}
 }

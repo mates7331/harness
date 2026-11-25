@@ -9,7 +9,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -42,13 +41,11 @@ const (
 	keyPageUp
 	keyPageDown
 	keyOther
-	keyEditor // sent after $EDITOR finishes, carrying the new buffer in .text
 )
 
 type keyEvent struct {
-	k    key
-	r    rune
-	text string
+	k key
+	r rune
 }
 
 // Tui is the concrete implementation of types.TuiInterface.
@@ -57,11 +54,16 @@ type Tui struct {
 	cfg  *types.Config
 
 	term   *termState
+	in     *os.File // stdin (a field so tests can substitute a pipe)
 	keys   chan keyEvent
 	resize chan os.Signal
 	editor []string // editor command + args from $EDITOR
 
-	bufMu  sync.Mutex // guards buf/cursor (shared with the reader goroutine)
+	// editorDone lets the reader park itself while $EDITOR owns the terminal.
+	// The editor runs on the render goroutine (see Start), so the periodic
+	// repaint cannot overwrite the editor's screen.
+	editorDone chan struct{}
+
 	buf    []rune
 	cursor int
 
@@ -77,11 +79,13 @@ type Tui struct {
 // NewTui builds a Tui over the given narrow loop interface.
 func NewTui(loop types.LoopForTui, cfg *types.Config) *Tui {
 	return &Tui{
-		loop:   loop,
-		cfg:    cfg,
-		keys:   make(chan keyEvent, 64),
-		resize: make(chan os.Signal, 1),
-		editor: editorArgs(),
+		loop:       loop,
+		cfg:        cfg,
+		in:         os.Stdin,
+		keys:       make(chan keyEvent, 64),
+		resize:     make(chan os.Signal, 1),
+		editor:     editorArgs(),
+		editorDone: make(chan struct{}),
 	}
 }
 
@@ -127,6 +131,14 @@ func (t *Tui) Start() error {
 	for {
 		select {
 		case ev := <-t.keys:
+			if ev.k == keyCtrlE {
+				// Run the editor here, on the same goroutine as the ticker
+				// below, so no frame can be painted while it is up.
+				t.doEditor()
+				t.editorDone <- struct{}{}
+				t.render()
+				continue
+			}
 			if t.handleKey(ev) {
 				return nil
 			}
@@ -148,54 +160,86 @@ func (t *Tui) Start() error {
 
 // ---- input -----------------------------------------------------------------
 
+// stdin is the terminal input stream. It is a method so tests can swap the
+// stream for a pipe without touching the process-wide os.Stdin.
+func (t *Tui) stdin() *os.File {
+	if t.in != nil {
+		return t.in
+	}
+	return os.Stdin
+}
+
 func (t *Tui) readLoop() {
 	for {
-		ev, err := readKey(os.Stdin)
+		ev, err := readKey(t.stdin())
 		if err != nil {
 			return
 		}
 		if ev.k == keyCtrlE {
-			// The reader owns stdin; run $EDITOR inline so nothing else reads
-			// the terminal while the editor is up.
-			t.doEditor()
-			t.keys <- keyEvent{k: keyEditor}
+			// Hand Ctrl-E to the render goroutine and stop reading stdin:
+			// the editor owns the terminal (and its input) until it exits.
+			// Reading on would steal keystrokes from the editor.
+			t.keys <- ev
+			<-t.editorDone
 			continue
 		}
 		t.keys <- ev
 	}
 }
 
-// doEditor runs $EDITOR on the current buffer. It is called from the reader
-// goroutine, which is the sole reader of stdin.
+// doEditor runs $EDITOR on the current buffer and stores the result. It is
+// called from Start's event loop, i.e. the goroutine that also repaints the
+// TUI, so nothing is rendered while the editor owns the screen.
 func (t *Tui) doEditor() {
-	t.bufMu.Lock()
 	seed := string(t.buf)
-	t.bufMu.Unlock()
 
 	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("harness-prompt-%d.txt", os.Getpid()))
 	if err := os.WriteFile(tmp, []byte(seed+"\n"), 0o600); err != nil {
+		t.notice = "editor: " + err.Error()
+		return
+	}
+	defer os.Remove(tmp)
+
+	// Give the terminal back to the editor: leave the alternate screen, show
+	// the cursor and restore cooked mode. Skipped when no terminal is attached
+	// (unit tests), where there is nothing to hand over.
+	if t.term != nil {
+		fmt.Fprint(os.Stdout, "\x1b[?25h\x1b[?1049l")
+		t.term.restore()
+	}
+
+	if len(t.editor) == 0 {
+		t.notice = "editor: $EDITOR is empty"
 		return
 	}
 
-	t.term.restore()
-	defer t.term.setRaw()
-
 	args := append(append([]string{}, t.editor[1:]...), tmp)
 	cmd := exec.Command(t.editor[0], args...)
-	cmd.Stdin = os.Stdin
+	cmd.Stdin = t.stdin()
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		t.keys <- keyEvent{k: keyEditor, text: seed} // keep original on failure
+	runErr := cmd.Run()
+
+	// Take the terminal back. Clear the alternate screen on re-entry so a
+	// frame left over from before the editor cannot flash before the next
+	// render.
+	if t.term != nil {
+		t.term.setRaw()
+		fmt.Fprint(os.Stdout, "\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l")
+	}
+
+	if runErr != nil {
+		t.notice = "editor: " + runErr.Error() // keep the prompt as it was
 		return
 	}
 
 	b, err := os.ReadFile(tmp)
 	if err != nil {
-		t.keys <- keyEvent{k: keyEditor, text: seed}
+		t.notice = "editor: " + err.Error()
 		return
 	}
-	t.keys <- keyEvent{k: keyEditor, text: strings.TrimRight(string(b), "\n")}
+	t.buf = []rune(strings.TrimRight(string(b), "\n"))
+	t.cursor = len(t.buf)
 }
 
 func editorArgs() []string {
@@ -203,10 +247,11 @@ func editorArgs() []string {
 	if e == "" {
 		e = os.Getenv("VISUAL")
 	}
-	if e == "" {
-		e = "vi"
+	args := strings.Fields(e)
+	if len(args) == 0 {
+		args = []string{"vi"}
 	}
-	return strings.Fields(e)
+	return args
 }
 
 // ---- key handling ----------------------------------------------------------
@@ -266,9 +311,6 @@ func (t *Tui) handleKey(ev keyEvent) bool {
 		}
 	case keyRune:
 		t.insert(ev.r)
-	case keyEditor:
-		t.buf = []rune(ev.text)
-		t.cursor = len(t.buf)
 	}
 	return false
 }
