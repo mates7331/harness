@@ -1,0 +1,24 @@
+{
+  "name": "read_file",
+  "description": "Read a range of lines from a text file. The raw output is exactly the requested lines (offset is zero-based, lines defaults to 20) with no truncation markers. The summary is the whole file's size in KB, rounded to the nearest kilobyte. Use offset and lines to page through large files.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Absolute path to the file to read."
+      },
+      "lines": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Number of lines to return, starting at offset (default 20)."
+      },
+      "offset": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "Zero-based line offset to start reading from (default 0, the first line)."
+      }
+    },
+    "required": ["path"]
+  }
+}

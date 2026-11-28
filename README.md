@@ -19,8 +19,9 @@ with **zero third-party dependencies** (stdlib only).
 │   ├── tools/tools.go      #   tool discovery + execution (timeouts, JSON contract)
 │   ├── loop/loop.go        #   context management + agentic loop
 │   └── tui/                #   raw-terminal UI (term.go + tui.go)
-├── harness/                #   sample harness home (config, system-context, tools)
-└── bin/harness             #   built binary
+├── tools-src/              #   tool sources (main.go + <tool>.json per tool)
+├── harness/                #   sample harness home (config, system-context)
+└── bin/harness             #   built binary (make)
 ```
 
 ## Interface chart
@@ -119,15 +120,16 @@ are all JSON-escaped and will be mangled. A real JSON parser (Go's
 The bundled examples are tiny compiled Go programs:
 
 ```
-tools-src/read_file/main.go   ->   harness/tools/read_file
-tools-src/shell/main.go       ->   harness/tools/shell
+tools-src/read_file/main.go          ->   harness/tools/read_file
+tools-src/read_file/read_file.json   ->   harness/tools/read_file.json
+tools-src/shell/main.go              ->   harness/tools/shell
+tools-src/shell/shell.json           ->   harness/tools/shell.json
 ```
 
 Rebuild them after editing with:
 
 ```sh
-go build -o harness/tools/read_file ./tools-src/read_file
-go build -o harness/tools/shell    ./tools-src/shell
+make tools
 ```
 
 The bundled tools put the payload in `raw` and only metadata in `summary`:
@@ -147,16 +149,21 @@ decoding JSON.)
 ## Building
 
 ```sh
-go build -o bin/harness .   # Go ≥ 1.19, no external modules
+make                        # bin/harness + harness/tools/ (binaries and JSON)
+./bin/harness               # run with HARNESS_HOME=./harness
 go test ./...               # unit tests (skip live-server tests unless SMOKE=1)
 SMOKE=1 go test ./...       # integration tests against the live llama server
 ```
+
+`make harness` builds only the harness, and `make tools` builds only the
+bundled tools and copies their JSON manifests into `harness/tools/`.
 
 ## Containers (podman)
 
 [`Dockerfile`](Dockerfile) and [`compose.yaml`](compose.yaml) package the
 harness and its tools into one image. The repo's `harness/` home (config,
-system-context, tools) is baked in, so the image is a complete install.
+system-context) and the tools built from `tools-src/` are baked in, so the
+image is a complete install.
 
 ```sh
 podman compose build
@@ -190,8 +197,9 @@ harness`.
 - **Users** — the container runs as root inside a user namespace. Rootless
   podman maps that to you, so files written under `/work` keep your ownership;
   under Docker they would be root-owned.
-- **Transfer** — copy `compose.yaml`, `Dockerfile`, `.dockerignore` and
-  `harness/`, then `podman compose build && podman compose run --rm harness`.
+- **Transfer** — copy `compose.yaml`, `Dockerfile`, `.dockerignore`, `go.mod`,
+  `main.go`, `types/`, `service/`, `tools-src/` and `harness/`, then
+  `podman compose build && podman compose run --rm harness`.
   Or move the finished image:
   `podman save localhost/harness:latest | ssh host podman load`.
 

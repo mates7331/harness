@@ -19,7 +19,8 @@ ENV CGO_ENABLED=0 GOOS=linux
 
 RUN go build -trimpath -ldflags="-s -w" -o /out/harness . \
  && go build -trimpath -ldflags="-s -w" -o /out/tools/read_file ./tools-src/read_file \
- && go build -trimpath -ldflags="-s -w" -o /out/tools/shell ./tools-src/shell
+ && go build -trimpath -ldflags="-s -w" -o /out/tools/shell ./tools-src/shell \
+ && cp tools-src/*/*.json /out/tools/
 
 # ---- runtime ----------------------------------------------------------------
 FROM alpine:3.20
@@ -30,11 +31,12 @@ RUN apk add --no-cache ca-certificates \
 
 COPY --from=build /out/harness /usr/local/bin/harness
 
-# Default harness home: config.toml, system-context.txt and the tool JSON
-# definitions come straight from the repo ...
+# Default harness home: config.toml and system-context.txt come straight from
+# the repo ...
 COPY harness/ /harness/
-# ... then the freshly built static tools replace the host-arch binaries.
-COPY --from=build /out/tools/read_file /out/tools/shell /harness/tools/
+# ... then the freshly built static tools and their manifests replace the
+# host-arch binaries and are placed next to config.toml.
+COPY --from=build /out/tools/ /harness/tools/
 RUN chmod 0755 /harness/tools/read_file /harness/tools/shell
 
 # The container runs as root inside the user namespace. With rootless podman

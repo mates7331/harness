@@ -11,9 +11,10 @@
 # prefixed escape sequences. Only `run` (or `exec -it` in a running container)
 # builds a direct TTY.
 #
-# Defaults live in the image: the repo's harness/ dir (config, system-context,
-# tools) is baked in, and the tools see ${HARNESS_WORKSPACE} at /work. Only the
-# llama.cpp server lives outside the container.
+# Defaults live in the image: the repo's harness/ dir (config, system-context)
+# and the tools built from tools-src/ are baked in, and the tools see
+# ${HARNESS_WORKSPACE} at /work. Only the llama.cpp server lives outside the
+# container.
 services:
   harness:
     build:
