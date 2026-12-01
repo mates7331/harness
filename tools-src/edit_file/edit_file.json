@@ -1,0 +1,22 @@
+{
+  "name": "edit_file",
+  "description": "Replace text in a file. The file must contain exactly one occurrence of search; the call fails if it is found zero times or more than once, so include enough surrounding context to make search unique. On success the file is rewritten with search replaced by replace and both raw and summary are 'edited successfully'. Any error reports how many occurrences were found, as in 'found 2 occurences instead of 1'.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string",
+        "description": "Absolute path to the file to edit."
+      },
+      "search": {
+        "type": "string",
+        "description": "The exact text to replace. It must occur exactly once in the file."
+      },
+      "replace": {
+        "type": "string",
+        "description": "The text to substitute for search. Use an empty string to delete it."
+      }
+    },
+    "required": ["path", "search", "replace"]
+  }
+}

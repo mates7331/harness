@@ -4,7 +4,7 @@
 // Contract (same for all harness tools):
 //
 //	stdin:  {"id":"...","name":"read_file","arguments":{"path":"/abs/path","offset":0,"lines":20}}
-//	stdout: {"raw":"<requested lines>","summary":"<size in KB>","error":"..."}
+//	stdout: {"raw":"<requested lines>","summary":"<size in KB> KB","error":"..."}
 //
 // The raw output is exactly the requested lines, with no elision markers;
 // offset is zero-based and lines defaults to 20. The summary is the whole
